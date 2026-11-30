@@ -19,9 +19,10 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.springframework.context.ApplicationContext;
-import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.config.annotation.ObjectPostProcessor;
 import org.springframework.security.config.annotation.authentication.builders.AuthenticationManagerBuilder;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -83,8 +84,12 @@ public class CelSecurityFilterChainConfigTest extends AbstractComponentTest {
       }
     };
     http = new HttpSecurity(postProcessor, new AuthenticationManagerBuilder(postProcessor),
-        Map.of(ApplicationContext.class, new StaticApplicationContext()));
+        Map.of(ApplicationContext.class, getSpringContext()));
     http.authenticationManager(authentication -> authentication);
+    // Mirror Spring's defaults, including session policy before request-cache initialization.
+    http.sessionManagement(session -> {});
+    http.securityContext(securityContext -> {});
+    http.anonymous(anonymous -> {});
     http.requestCache(cache -> {});
     http.setSharedObject(ClientRegistrationRepository.class,
         createDefaultMock(ClientRegistrationRepository.class));
@@ -128,7 +133,9 @@ public class CelSecurityFilterChainConfigTest extends AbstractComponentTest {
   }
 
   @Test
-  public void test_apiFilterChain_refreshRejectionReturns401WithoutSession() throws Exception {
+  public void test_apiFilterChain_rejectedRefreshStillAllowsAnonymousAccess() throws Exception {
+    request.setRequestURI("/api/v1/navigation/Main");
+    request.setServletPath("/api/v1/navigation/Main");
     request.setCookies(new Cookie(CookieTokenService.COOKIE_REFRESH_TOKEN, "old-refresh:1000"));
     IdentityService identityServiceMock = getMock(IdentityService.class);
     CookieTokenService tokenServiceMock = getMock(CookieTokenService.class);
@@ -136,15 +143,48 @@ public class CelSecurityFilterChainConfigTest extends AbstractComponentTest {
     expect(identityServiceMock.getHost()).andStubReturn("identity.example");
     expect(identityServiceMock.getRealm()).andStubReturn("wiki");
     expect(getMock(ApiRequestMatcher.class).forAllPaths()).andReturn(apiMatcherMock);
-    expect(tokenServiceMock.refreshTokens(request)).andThrow(
+    expect(apiMatcherMock.matches(isA(HttpServletRequest.class))).andReturn(true);
+    expect(tokenServiceMock.refreshTokens(isA(HttpServletRequest.class))).andThrow(
         new OAuth2AuthorizationException(new OAuth2Error(OAuth2ErrorCodes.INVALID_GRANT)));
+    expect(tokenServiceMock.getAccessToken(isA(HttpServletRequest.class))).andReturn(Optional.empty());
+    expect(getMock(MainAdminConfig.class).isAutoLoginEnabled()).andReturn(false);
     FilterChain downstreamChain = createMock(FilterChain.class);
+    downstreamChain.doFilter(isA(HttpServletRequest.class), isA(HttpServletResponse.class));
+    expectLastCall().andAnswer(() -> {
+      assertTrue(SecurityContextHolder.getContext().getAuthentication()
+          instanceof AnonymousAuthenticationToken);
+      ((HttpServletResponse) getCurrentArguments()[1]).setStatus(204);
+      return null;
+    });
     replayDefault(apiMatcherMock, downstreamChain);
-    SecurityFilterChain chain = config.apiFilterChain(http);
-    TokenRefreshFilter refresh = chain.getFilters().stream()
-        .filter(TokenRefreshFilter.class::isInstance).map(TokenRefreshFilter.class::cast)
-        .findFirst().orElseThrow();
-    refresh.doFilter(request, response, downstreamChain);
+    new FilterChainProxy(config.apiFilterChain(http)).doFilter(request, response, downstreamChain);
+    assertEquals(204, response.getStatus());
+    assertNull(response.getHeader("WWW-Authenticate"));
+    assertNull(request.getSession(false));
+    verifyDefault(apiMatcherMock, downstreamChain);
+  }
+
+  @Test
+  public void test_apiFilterChain_rejectedRefreshLeavesProtectedRequestToAuthorization()
+      throws Exception {
+    request.setCookies(new Cookie(CookieTokenService.COOKIE_REFRESH_TOKEN, "old-refresh:1000"));
+    IdentityService identityServiceMock = getMock(IdentityService.class);
+    CookieTokenService tokenServiceMock = getMock(CookieTokenService.class);
+    RequestMatcher apiMatcherMock = createMock(RequestMatcher.class);
+    expect(identityServiceMock.getHost()).andStubReturn("identity.example");
+    expect(identityServiceMock.getRealm()).andStubReturn("wiki");
+    expect(getMock(ApiRequestMatcher.class).forAllPaths()).andReturn(apiMatcherMock);
+    expect(apiMatcherMock.matches(isA(HttpServletRequest.class))).andReturn(true);
+    expect(tokenServiceMock.refreshTokens(isA(HttpServletRequest.class))).andThrow(
+        new OAuth2AuthorizationException(new OAuth2Error(OAuth2ErrorCodes.INVALID_GRANT)));
+    expect(tokenServiceMock.getAccessToken(isA(HttpServletRequest.class))).andReturn(Optional.empty());
+    expect(getMock(MainAdminConfig.class).isAutoLoginEnabled()).andReturn(false);
+    FilterChain downstreamChain = createMock(FilterChain.class);
+    downstreamChain.doFilter(isA(HttpServletRequest.class), isA(HttpServletResponse.class));
+    // Stand in for a protected controller whose Spring method authorization denies a guest.
+    expectLastCall().andThrow(new AccessDeniedException("Authentication required"));
+    replayDefault(apiMatcherMock, downstreamChain);
+    new FilterChainProxy(config.apiFilterChain(http)).doFilter(request, response, downstreamChain);
     assertEquals(401, response.getStatus());
     assertEquals("Bearer", response.getHeader("WWW-Authenticate"));
     assertNull(response.getRedirectedUrl());
@@ -166,19 +206,60 @@ public class CelSecurityFilterChainConfigTest extends AbstractComponentTest {
     expect(identityServiceMock.getRealm()).andStubReturn("wiki");
     expect(identityServiceMock.getLoginUrl()).andStubReturn("/oauth2/authorization/wiki");
     expect(getMock(ApiRequestMatcher.class).forAllPaths()).andReturn(apiMatcherMock);
-    expect(tokenServiceMock.refreshTokens(request)).andThrow(
+    expect(apiMatcherMock.matches(isA(HttpServletRequest.class))).andReturn(false);
+    expect(getMock(TenantOicdActiveRequestMatcher.class).matches(isA(HttpServletRequest.class)))
+        .andReturn(true);
+    expect(tokenServiceMock.refreshTokens(isA(HttpServletRequest.class))).andThrow(
         new OAuth2AuthorizationException(new OAuth2Error(OAuth2ErrorCodes.INVALID_GRANT)));
+    expect(tokenServiceMock.getAccessToken(isA(HttpServletRequest.class))).andReturn(Optional.empty());
+    expect(getMock(MainAdminConfig.class).isAutoLoginEnabled()).andReturn(false);
     FilterChain downstreamChain = createMock(FilterChain.class);
     replayDefault(apiMatcherMock, downstreamChain);
-    SecurityFilterChain chain = createLoginFilterChain();
-    TokenRefreshFilter refresh = chain.getFilters().stream()
-        .filter(TokenRefreshFilter.class::isInstance).map(TokenRefreshFilter.class::cast)
-        .findFirst().orElseThrow();
-    refresh.doFilter(request, response, downstreamChain);
+    new FilterChainProxy(createLoginFilterChain()).doFilter(request, response, downstreamChain);
     assertEquals(302, response.getStatus());
     assertEquals("/wiki/oauth2/authorization/wiki", response.getRedirectedUrl());
     assertEquals("http://localhost/wiki/target", new HttpSessionRequestCache()
         .getRequest(request, response).getRedirectUrl());
+    verifyDefault(apiMatcherMock, downstreamChain);
+  }
+
+  @Test
+  public void test_apiFilterChain_rejectedRefreshStillUsesValidAccessCookie() throws Exception {
+    request.setCookies(new Cookie(CookieTokenService.COOKIE_ACCESS_TOKEN, "existing-access"),
+        new Cookie(CookieTokenService.COOKIE_REFRESH_TOKEN, "old-refresh:1000"));
+    IdentityService identityServiceMock = getMock(IdentityService.class);
+    CookieTokenService tokenServiceMock = getMock(CookieTokenService.class);
+    RequestMatcher apiMatcherMock = createMock(RequestMatcher.class);
+    expect(identityServiceMock.getHost()).andStubReturn("identity.example");
+    expect(identityServiceMock.getRealm()).andStubReturn("wiki");
+    expect(getMock(ApiRequestMatcher.class).forAllPaths()).andReturn(apiMatcherMock);
+    expect(apiMatcherMock.matches(isA(HttpServletRequest.class))).andReturn(true);
+    expect(tokenServiceMock.refreshTokens(isA(HttpServletRequest.class))).andThrow(
+        new OAuth2AuthorizationException(new OAuth2Error(OAuth2ErrorCodes.INVALID_GRANT)));
+    expect(tokenServiceMock.getAccessToken(isA(HttpServletRequest.class))).andReturn(
+        Optional.of("existing-access"));
+    expect(identityServiceMock.getAuthenticationManagerForWiki(isA(WikiReference.class)))
+        .andReturn(authentication -> {
+          assertEquals("existing-access", ((BearerTokenAuthenticationToken) authentication).getToken());
+          return new JwtAuthenticationToken(createAccessJwt("existing-access", 60), List.of());
+        });
+    expect(getMock(MainAdminConfig.class).isAutoLoginEnabled()).andReturn(false);
+    expect(getMock(UserService.class).getPossibleUserForLoginField("user", Set.of("email")))
+        .andReturn(Optional.empty());
+    FilterChain downstreamChain = createMock(FilterChain.class);
+    downstreamChain.doFilter(isA(HttpServletRequest.class), isA(HttpServletResponse.class));
+    expectLastCall().andAnswer(() -> {
+      var authentication = (JwtAuthenticationToken) SecurityContextHolder.getContext()
+          .getAuthentication();
+      assertTrue(authentication.isAuthenticated());
+      assertEquals("existing-access", authentication.getToken().getTokenValue());
+      ((HttpServletResponse) getCurrentArguments()[1]).setStatus(204);
+      return null;
+    });
+    replayDefault(apiMatcherMock, downstreamChain);
+    new FilterChainProxy(config.apiFilterChain(http)).doFilter(request, response, downstreamChain);
+    assertEquals(204, response.getStatus());
+    assertEquals(0, response.getCookies().length);
     verifyDefault(apiMatcherMock, downstreamChain);
   }
 
@@ -188,7 +269,7 @@ public class CelSecurityFilterChainConfigTest extends AbstractComponentTest {
     IdentityService identityServiceMock = getMock(IdentityService.class);
     CookieTokenService tokenServiceMock = getMock(CookieTokenService.class);
     RefreshedTokens refreshedTokens = createRefreshedTokens();
-    Jwt jwt = createAccessJwt();
+    Jwt jwt = createAccessJwt("renewed-access", 300);
     User userMock = createMock(User.class);
     RequestMatcher apiMatcherMock = createMock(RequestMatcher.class);
     var xwikiUser = new XWikiUser("XWiki.TestUser", false);
@@ -245,7 +326,7 @@ public class CelSecurityFilterChainConfigTest extends AbstractComponentTest {
     IdentityService identityServiceMock = getMock(IdentityService.class);
     CookieTokenService tokenServiceMock = getMock(CookieTokenService.class);
     RefreshedTokens refreshedTokens = createRefreshedTokens();
-    Jwt jwt = createAccessJwt();
+    Jwt jwt = createAccessJwt("renewed-access", 300);
     User userMock = createMock(User.class);
     RequestMatcher apiMatcherMock = createMock(RequestMatcher.class);
     var xwikiUser = new XWikiUser("XWiki.TestUser", false);
@@ -301,10 +382,10 @@ public class CelSecurityFilterChainConfigTest extends AbstractComponentTest {
         "renewed-access", now, now.plusSeconds(300)), new OAuth2RefreshToken("renewed-refresh", now));
   }
 
-  private Jwt createAccessJwt() {
+  private Jwt createAccessJwt(String value, long expiresIn) {
     Instant now = Instant.now();
-    return Jwt.withTokenValue("renewed-access").header("alg", "RS256")
-        .issuedAt(now).expiresAt(now.plusSeconds(300)).subject("user-id")
+    return Jwt.withTokenValue(value).header("alg", "RS256")
+        .issuedAt(now).expiresAt(now.plusSeconds(expiresIn)).subject("user-id")
         .claim("preferred_username", "user").claim("email", "user@example.org").build();
   }
 

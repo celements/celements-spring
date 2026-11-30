@@ -24,18 +24,23 @@ import javax.validation.constraints.NotNull;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.converter.FormHttpMessageConverter;
 import org.springframework.security.oauth2.client.endpoint.DefaultRefreshTokenTokenResponseClient;
 import org.springframework.security.oauth2.client.endpoint.OAuth2RefreshTokenGrantRequest;
+import org.springframework.security.oauth2.client.http.OAuth2ErrorResponseErrorHandler;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
 import org.springframework.security.oauth2.core.OAuth2RefreshToken;
+import org.springframework.security.oauth2.core.http.converter.OAuth2AccessTokenResponseHttpMessageConverter;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.WebUtils;
 
 import com.celements.spring.security.oauth2.IdentityService;
@@ -59,7 +64,7 @@ public class CookieTokenService {
   private static final Duration REFRESH_SKEW = Duration.ofMinutes(2);
 
   private final DefaultRefreshTokenTokenResponseClient refreshClient =
-      new DefaultRefreshTokenTokenResponseClient();
+      createRefreshClient();
   private final WikiClientRegistrationRepository registrationRepo;
   private final IdentityService identityService;
 
@@ -69,6 +74,19 @@ public class CookieTokenService {
       IdentityService identityService) {
     this.registrationRepo = registrationRepo;
     this.identityService = identityService;
+  }
+
+  private static DefaultRefreshTokenTokenResponseClient createRefreshClient() {
+    var requestFactory = new SimpleClientHttpRequestFactory();
+    requestFactory.setConnectTimeout(2_000);
+    requestFactory.setReadTimeout(5_000);
+    var restTemplate = new RestTemplate(List.of(new FormHttpMessageConverter(),
+        new OAuth2AccessTokenResponseHttpMessageConverter()));
+    restTemplate.setRequestFactory(requestFactory);
+    restTemplate.setErrorHandler(new OAuth2ErrorResponseErrorHandler());
+    var client = new DefaultRefreshTokenTokenResponseClient();
+    client.setRestOperations(restTemplate);
+    return client;
   }
 
   private Optional<String> getTokenValue(@NotNull HttpServletRequest req,

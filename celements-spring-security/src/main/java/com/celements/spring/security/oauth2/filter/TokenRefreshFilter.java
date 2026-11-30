@@ -8,12 +8,10 @@ import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
-import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.core.log.LogMessage;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
-import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
-import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import com.celements.spring.security.oauth2.cookietoken.CookieTokenService;
@@ -22,12 +20,10 @@ import com.celements.spring.security.oauth2.cookietoken.CookieTokenService.Refre
 public class TokenRefreshFilter extends OncePerRequestFilter {
 
   private final CookieTokenService tokenService;
-  private final AuthenticationEntryPoint entryPoint;
   private final DefaultBearerTokenResolver headerResolver = new DefaultBearerTokenResolver();
 
-  public TokenRefreshFilter(CookieTokenService cookieService, AuthenticationEntryPoint entryPoint) {
+  public TokenRefreshFilter(CookieTokenService cookieService) {
     this.tokenService = cookieService;
-    this.entryPoint = entryPoint;
   }
 
   @Override
@@ -46,12 +42,11 @@ public class TokenRefreshFilter extends OncePerRequestFilter {
     Optional<RefreshedTokens> refreshedTokens;
     try {
       refreshedTokens = tokenService.refreshTokens(req);
-    } catch (OAuth2AuthorizationException exp) {
-      if (!OAuth2ErrorCodes.INVALID_GRANT.equals(exp.getError().getErrorCode())) {
-        throw exp;
-      }
-      entryPoint.commence(req, resp, new BadCredentialsException("Refresh token rejected"));
-      return;
+    } catch (RuntimeException exp) {
+      logger.warn(LogMessage.of(() -> "Token refresh failed; continuing without renewed credentials: "
+          + (exp instanceof OAuth2AuthorizationException oauthFailure
+              ? oauthFailure.getError() : exp.getClass().getSimpleName())));
+      refreshedTokens = Optional.empty();
     }
     refreshedTokens.ifPresent(tokens -> {
       tokenService.storeTokens(resp, tokens.accessToken(), tokens.refreshToken());

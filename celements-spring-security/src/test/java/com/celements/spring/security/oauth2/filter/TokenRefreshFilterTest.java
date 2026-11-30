@@ -3,6 +3,7 @@ package com.celements.spring.security.oauth2.filter;
 import static org.easymock.EasyMock.*;
 import static org.junit.Assert.*;
 
+import java.net.SocketTimeoutException;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -14,13 +15,12 @@ import org.junit.Before;
 import org.junit.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
 import org.springframework.security.oauth2.core.OAuth2RefreshToken;
-import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.web.client.ResourceAccessException;
 
 import com.celements.common.test.AbstractComponentTest;
 import com.celements.spring.security.oauth2.cookietoken.CookieTokenService;
@@ -29,7 +29,6 @@ import com.celements.spring.security.oauth2.cookietoken.CookieTokenService.Refre
 public class TokenRefreshFilterTest extends AbstractComponentTest {
 
   private CookieTokenService tokenServiceMock;
-  private AuthenticationEntryPoint entryPointMock;
   private FilterChain downstreamChain;
   private TokenRefreshFilter filter;
   private MockHttpServletRequest request;
@@ -39,9 +38,8 @@ public class TokenRefreshFilterTest extends AbstractComponentTest {
   @Before
   public void prepareTest() throws Exception {
     tokenServiceMock = createDefaultMock(CookieTokenService.class);
-    entryPointMock = createDefaultMock(AuthenticationEntryPoint.class);
     downstreamChain = createDefaultMock(FilterChain.class);
-    filter = new TokenRefreshFilter(tokenServiceMock, entryPointMock);
+    filter = new TokenRefreshFilter(tokenServiceMock);
     request = new MockHttpServletRequest("GET", "/resource");
     response = new MockHttpServletResponse();
     Instant now = Instant.now();
@@ -112,10 +110,10 @@ public class TokenRefreshFilterTest extends AbstractComponentTest {
   }
 
   @Test
-  public void test_doFilterInternal_invalidGrantInvokesEntryPointAndStopsChain() throws Exception {
+  public void test_doFilterInternal_invalidGrantContinuesWithoutRenewedToken() throws Exception {
     expect(tokenServiceMock.refreshTokens(request)).andThrow(
         new OAuth2AuthorizationException(new OAuth2Error(OAuth2ErrorCodes.INVALID_GRANT)));
-    entryPointMock.commence(same(request), same(response), isA(AuthenticationException.class));
+    downstreamChain.doFilter(same(request), same(response));
     replayDefault();
     filter.doFilterInternal(request, response, downstreamChain);
     assertNull(request.getAttribute(CookieTokenService.REFRESHED_ACCESS_TOKEN_ATTRIBUTE));
@@ -123,12 +121,24 @@ public class TokenRefreshFilterTest extends AbstractComponentTest {
   }
 
   @Test
-  public void test_doFilterInternal_refreshServerErrorPropagates() throws Exception {
-    var failure = new OAuth2AuthorizationException(new OAuth2Error("server_error"));
+  public void test_doFilterInternal_refreshTimeoutContinuesWithoutRenewedToken() throws Exception {
+    var failure = new OAuth2AuthorizationException(new OAuth2Error("invalid_token_response"),
+        new ResourceAccessException("Refresh exchange timed out", new SocketTimeoutException()));
     expect(tokenServiceMock.refreshTokens(request)).andThrow(failure);
+    downstreamChain.doFilter(same(request), same(response));
     replayDefault();
-    assertSame(failure, assertThrows(OAuth2AuthorizationException.class,
-        () -> filter.doFilterInternal(request, response, downstreamChain)));
+    filter.doFilterInternal(request, response, downstreamChain);
+    assertNull(request.getAttribute(CookieTokenService.REFRESHED_ACCESS_TOKEN_ATTRIBUTE));
+    verifyDefault();
+  }
+
+  @Test
+  public void test_doFilterInternal_localRefreshFailureContinuesWithoutRenewedToken() throws Exception {
+    expect(tokenServiceMock.refreshTokens(request)).andThrow(
+        new IllegalStateException("Missing wiki context"));
+    downstreamChain.doFilter(same(request), same(response));
+    replayDefault();
+    filter.doFilterInternal(request, response, downstreamChain);
     assertNull(request.getAttribute(CookieTokenService.REFRESHED_ACCESS_TOKEN_ATTRIBUTE));
     verifyDefault();
   }

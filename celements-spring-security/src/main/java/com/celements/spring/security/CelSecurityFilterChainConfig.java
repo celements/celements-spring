@@ -26,7 +26,6 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.logout.LogoutHandler;
 import org.springframework.security.web.authentication.logout.LogoutSuccessHandler;
 import org.springframework.security.web.context.RequestAttributeSecurityContextRepository;
-import org.springframework.security.web.savedrequest.RequestCache;
 import org.springframework.security.web.util.matcher.AndRequestMatcher;
 import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
 import org.springframework.security.web.util.matcher.NegatedRequestMatcher;
@@ -110,11 +109,7 @@ public class CelSecurityFilterChainConfig {
                     new CookieBearerTokenResolver(tokenService)))
             .authenticationManagerResolver(authManagerResolver))
         .addFilterBefore(
-            new TokenRefreshFilter(tokenService, (request, response, exception) -> {
-              // Refresh rejection bypasses ExceptionTranslationFilter's request saving.
-              http.getSharedObject(RequestCache.class).saveRequest(request, response);
-              entryPoint.commence(request, response, exception);
-            }),
+            new TokenRefreshFilter(tokenService),
             BearerTokenAuthenticationFilter.class)
         .addFilterAfter(
             new ExecutionContextAuthenticationFilter(userService, mainAdminConfig, execution),
@@ -155,7 +150,7 @@ public class CelSecurityFilterChainConfig {
                     new CookieBearerTokenResolver(tokenService)))
             .authenticationManagerResolver(authManagerResolver))
         .addFilterBefore(
-            new TokenRefreshFilter(tokenService, new BearerTokenAuthenticationEntryPoint()),
+            new TokenRefreshFilter(tokenService),
             BearerTokenAuthenticationFilter.class)
         .addFilterAfter(
             new ExecutionContextAuthenticationFilter(userService, mainAdminConfig, execution),

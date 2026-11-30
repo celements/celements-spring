@@ -88,7 +88,6 @@ public class CelSecurityFilterChainConfig {
       TenantOicdActiveRequestMatcher oAuthTenantMatcher) throws Exception {
     LOGGER.info("loginFilterChain called for {}, {}, {}", defer(identityService::getHost),
         defer(identityService::getRealm), defer(identityService::getLoginUrl));
-    var entryPoint = new WikiAuthenticationEntryPoint(identityService);
     return http
         // only non-API paths for tenants with OAuth
         .requestMatcher(new AndRequestMatcher(
@@ -126,7 +125,8 @@ public class CelSecurityFilterChainConfig {
             .logoutSuccessHandler(oicdLogoutSuccessHandler)
             .clearAuthentication(true)
             .invalidateHttpSession(true))
-        .exceptionHandling(ex -> ex.authenticationEntryPoint(entryPoint))
+        .exceptionHandling(ex -> ex
+            .authenticationEntryPoint(new WikiAuthenticationEntryPoint(identityService)))
         .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
         .build();
   }

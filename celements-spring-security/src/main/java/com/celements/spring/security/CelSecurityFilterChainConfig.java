@@ -107,7 +107,7 @@ public class CelSecurityFilterChainConfig {
                 new CompositeBearerTokenResolver(
                     new CookieBearerTokenResolver(tokenService)))
             .authenticationManagerResolver(authManagerResolver))
-        .addFilterAfter(
+        .addFilterBefore(
             new TokenRefreshFilter(tokenService),
             BearerTokenAuthenticationFilter.class)
         .addFilterAfter(

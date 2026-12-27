@@ -5,7 +5,6 @@ import static org.junit.Assert.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-import java.lang.management.ManagementFactory;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -34,6 +33,7 @@ import com.celements.health.HealthCheck.Result;
 import com.celements.health.HealthCheck.Scope;
 import com.celements.health.HealthCheck.Status;
 import com.celements.health.HealthReport.CheckSnapshot;
+import com.celements.health.MetricsProvider.Gauge;
 import com.celements.init.request.ExecutionContextFilter;
 import com.celements.spring.security.ApiRequestMatcher;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -42,8 +42,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 /** Standalone MVC verifies wire representations without a wiki, tenant, or authentication. */
 public class HealthControllerTest {
 
-  private static final Instant JVM_STARTED_AT = Instant.ofEpochMilli(
-      ManagementFactory.getRuntimeMXBean().getStartTime());
   private static final Instant CHECKED_AT = Instant.parse("2026-11-02T12:00:00Z");
   private HealthService service;
   private MockMvc mvc;
@@ -51,7 +49,12 @@ public class HealthControllerTest {
   @Before
   public void prepareTest() {
     service = createMock(HealthService.class);
-    mvc = MockMvcBuilders.standaloneSetup(new HealthController(service)).build();
+    var gauge = new Gauge("test_seconds", "Sample time.");
+    MetricsProvider gauges = () -> java.util.stream.Stream.of(
+        gauge.sample(Map.of("node", "a"), 123),
+        gauge.sample(Map.of("node", "b"), 0));
+    mvc = MockMvcBuilders.standaloneSetup(
+        new HealthController(service, List.of(gauges))).build();
   }
 
   @Test
@@ -64,6 +67,23 @@ public class HealthControllerTest {
     MvcResult response = performAsync(mvc, management("ready")).andExpect(status().isOk()).andReturn();
     assertTrue(new ObjectMapper().readTree(response.getResponse().getContentAsString())
         .get("ready").asBoolean());
+    verify(service);
+  }
+
+  @Test
+  public void test_ready_maintenanceOverrideOnlyIgnoresMaintenance() throws Exception {
+    var maintenance = snapshot(Status.DOWN, Scope.READINESS);
+    expect(service.check(Scope.READINESS))
+        .andReturn(reportAsync(Map.of("maintenance", maintenance,
+            "database", snapshot(Status.UP, Scope.READINESS)))).times(2)
+        .andReturn(reportAsync(Map.of("maintenance", maintenance,
+            "database", snapshot(Status.DOWN, Scope.READINESS))));
+    replay(service);
+    performAsync(mvc, management("ready")).andExpect(status().isServiceUnavailable());
+    performAsync(mvc, management("ready").param("maintenance", "false"))
+        .andExpect(status().isOk());
+    performAsync(mvc, management("ready").param("maintenance", "false"))
+        .andExpect(status().isServiceUnavailable());
     verify(service);
   }
 
@@ -92,7 +112,7 @@ public class HealthControllerTest {
     JsonNode json = new ObjectMapper().readTree(response.getResponse().getContentAsString());
     assertEquals("DOWN", json.get("status").asText());
     assertTrue(json.get("ready").asBoolean());
-    assertEquals(JVM_STARTED_AT.toString(), json.get("jvmStartedAt").asText());
+    assertFalse(json.has("jvmStartedAt"));
     JsonNode check = json.get("checks").get("database");
     assertEquals(5, check.size());
     assertEquals("DOWN", check.get("status").asText());
@@ -139,11 +159,14 @@ public class HealthControllerTest {
         .andExpect(content().contentType(HealthMetrics.CONTENT_TYPE)).andReturn();
     String metrics = response.getResponse().getContentAsString();
     assertTrue(metrics.contains("celements_health_ready 0\n"));
-    assertTrue(metrics.contains("process_start_time_seconds "
-        + (JVM_STARTED_AT.getEpochSecond() + JVM_STARTED_AT.getNano() / 1_000_000_000.0)
-        + "\n"));
+    assertFalse(metrics.contains("process_start_time_seconds"));
     assertTrue(metrics.contains("celements_health_check_success{check=\"kafka\",scope=\"readiness\"} 0.0\n"));
     assertTrue(metrics.contains("celements_health_check_duration_seconds{check=\"kafka\",scope=\"readiness\"} 0.25\n"));
+    assertEquals(1, metrics.lines().filter("# TYPE test_seconds gauge"::equals).count());
+    assertTrue(metrics.contains("test_seconds"
+        + "{node=\"a\"} 123.0\n"));
+    assertTrue(metrics.contains("test_seconds"
+        + "{node=\"b\"} 0.0\n"));
     assertFalse(metrics.contains("private diagnostic detail"));
     assertTrue(metrics.endsWith("\n"));
     verify(service);
@@ -154,9 +177,11 @@ public class HealthControllerTest {
     CheckSnapshot disabled = new CheckSnapshot(new Result(Status.DISABLED, "disabled"),
         Scope.READINESS, CHECKED_AT, Duration.ZERO);
     String metrics = HealthMetrics.format(report(
-        Map.of("a\"\\\nb", disabled)), JVM_STARTED_AT);
+        Map.of("a\"\\\nb", disabled)), List.of());
     assertTrue(metrics.contains("celements_health_check_enabled{check=\"a\\\"\\\\\\nb\",scope=\"readiness\"} 0.0\n"));
     assertFalse(metrics.contains("celements_health_check_success{"));
+    assertFalse(metrics.contains("test_seconds{"));
+    assertFalse(metrics.contains("process_start_time_seconds"));
     assertTrue(metrics.contains("celements_health_healthy 1\n"));
   }
 
@@ -182,7 +207,7 @@ public class HealthControllerTest {
       context.refresh();
       var executionFilter = new DelegatingFilterProxy("executionContextFilter", context);
       executionFilter.init(new MockFilterConfig(context.getServletContext(), "executionContextFilter"));
-      MockMvc securedMvc = MockMvcBuilders.standaloneSetup(new HealthController(service))
+      MockMvc securedMvc = MockMvcBuilders.standaloneSetup(new HealthController(service, List.of()))
           .addFilters(executionFilter, context.getBean("springSecurityFilterChain", Filter.class))
           .build();
 

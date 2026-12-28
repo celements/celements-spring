@@ -39,7 +39,7 @@ public class TomcatConnectorHealthCheckTest {
   }
 
   @Test
-  public void lifecycleOverridesIdleWorkers() {
+  public void test_check_lifecycleOverridesIdleWorkers() {
     app.busy = 0;
     management.state = "FAILED";
     assertStatus(0, Status.UP);
@@ -52,7 +52,7 @@ public class TomcatConnectorHealthCheckTest {
   }
 
   @Test
-  public void pauseAndResumeResetStallTimer() {
+  public void test_check_pauseAndResumeResetStallTimer() {
     assertStatus(0, Status.UP);
     app.paused = true;
     assertStatus(1, Status.DOWN);
@@ -61,7 +61,7 @@ public class TomcatConnectorHealthCheckTest {
   }
 
   @Test
-  public void stalledApplicationDespiteManagementProgress() {
+  public void test_check_stalledApplicationDespiteManagementProgress() {
     assertEquals(Scope.READINESS, check.scope());
     assertStatus(0, Status.UP);
     assertStatus(29, Status.UP);
@@ -77,7 +77,7 @@ public class TomcatConnectorHealthCheckTest {
   }
 
   @Test
-  public void busyWithProgress() {
+  public void test_check_busyWithProgress() {
     for (int i = 0; i < 100; i += 5) {
       app.count++;
       assertStatus(i, Status.UP);
@@ -85,7 +85,7 @@ public class TomcatConnectorHealthCheckTest {
   }
 
   @Test
-  public void unavailableMetricsResetObservation() throws Exception {
+  public void test_check_unavailableMetricsResetObservation() throws Exception {
     assertStatus(0, Status.UP);
     var pool = new ObjectName("Catalina:type=ThreadPool,name=\"http-nio-18080\"");
     server.unregisterMBean(pool);
@@ -109,7 +109,7 @@ public class TomcatConnectorHealthCheckTest {
 
     int getmaxThreads();
 
-    long getrequestCount();
+    int getrequestCount();
   }
 
   public static class Connector implements ConnectorMBean {
@@ -117,7 +117,7 @@ public class TomcatConnectorHealthCheckTest {
     String state = "STARTED";
     boolean paused;
     int busy = 10;
-    long count;
+    int count;
 
     @Override
     public String getstateName() {
@@ -140,7 +140,7 @@ public class TomcatConnectorHealthCheckTest {
     }
 
     @Override
-    public long getrequestCount() {
+    public int getrequestCount() {
       return count;
     }
   }

@@ -94,7 +94,7 @@ public class TomcatConnectorHealthCheck implements HealthCheck {
       lastCount = -1;
       return new Result(Status.UP, "Application workers available");
     }
-    long count = (long) server.getAttribute(processor, "requestCount");
+    long count = ((Number) server.getAttribute(processor, "requestCount")).longValue();
     long now = nanoTime.getAsLong();
     if (count != lastCount) {
       lastCount = count;

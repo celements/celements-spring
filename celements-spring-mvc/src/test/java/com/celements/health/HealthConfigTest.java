@@ -26,6 +26,7 @@ import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.test.context.support.TestPropertySourceUtils;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 
 import com.celements.spring.security.ApiRequestMatcher;
@@ -41,11 +42,12 @@ public class HealthConfigTest {
     prepareContext("/api/*");
   }
 
-  private void prepareContext(String mapping) {
+  private void prepareContext(String mapping, String... properties) {
     ServletRegistration registration = createMock(ServletRegistration.class);
     expect(registration.getMappings()).andReturn(List.of(mapping));
     replay(registration);
     context = new AnnotationConfigWebApplicationContext();
+    TestPropertySourceUtils.addInlinedPropertiesToEnvironment(context, properties);
     context.setServletContext(new MockServletContext() {
       @Override
       public ServletRegistration getServletRegistration(String name) {
@@ -76,6 +78,23 @@ public class HealthConfigTest {
       assertNull(request.getSession(false));
     }
     assertEquals(0, context.getBean(AtomicInteger.class).get());
+  }
+
+  @Test
+  public void test_healthFilterChain_configuredManagementPort() throws Exception {
+    context.close();
+    prepareContext("/api/*", "TOMCAT_HEALTH_PORT=29090");
+    var response = new MockHttpServletResponse();
+    security.doFilter(request("/api/health/ready", 29090), response,
+        (req, res) -> ((HttpServletResponse) res).setStatus(204));
+    assertEquals(204, response.getStatus());
+
+    for (int port : new int[] { 9090, 28080 }) {
+      var denied = new MockHttpServletResponse();
+      security.doFilter(request("/api/health/ready", port), denied,
+          (req, res) -> fail("Unexpected health connector"));
+      assertEquals(403, denied.getStatus());
+    }
   }
 
   @Test

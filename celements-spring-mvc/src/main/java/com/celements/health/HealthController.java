@@ -1,7 +1,6 @@
 package com.celements.health;
 
-import java.lang.management.ManagementFactory;
-import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
 
@@ -14,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.celements.health.HealthCheck.Scope;
@@ -28,21 +28,26 @@ import one.util.streamex.EntryStream;
 public class HealthController {
 
   private final HealthService healthService;
-  private final Instant jvmStartedAt;
+  private final List<MetricsProvider> providers;
 
   @Inject
-  public HealthController(@NotNull HealthService healthService) {
+  public HealthController(
+      @NotNull HealthService healthService,
+      @NotNull List<MetricsProvider> providers) {
     this.healthService = healthService;
-    jvmStartedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime());
+    this.providers = List.copyOf(providers);
   }
 
   @GetMapping(value = "/ready", produces = MediaType.APPLICATION_JSON_VALUE)
   @NotNull
-  public CompletionStage<@NotNull ResponseEntity<ReadyResponse>> ready() {
-    return healthService.check(Scope.READINESS).thenApply(report -> ResponseEntity
-        .status(report.ready() ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
-        .cacheControl(CacheControl.noStore())
-        .body(new ReadyResponse(report.ready())));
+  public CompletionStage<@NotNull ResponseEntity<ReadyResponse>> ready(
+      @RequestParam(name = "maintenance", defaultValue = "true") boolean maintenance) {
+    return healthService.check(Scope.READINESS).thenApply(report -> {
+      boolean ready = report.ready(id -> maintenance || !MaintenanceHealthCheck.ID.equals(id));
+      return ResponseEntity.status(ready ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
+          .cacheControl(CacheControl.noStore())
+          .body(new ReadyResponse(ready));
+    });
   }
 
   public record ReadyResponse(boolean ready) {}
@@ -53,17 +58,16 @@ public class HealthController {
     return healthService.check(Scope.MONITORING).thenApply(report -> ResponseEntity
         .status(report.isHealthy() ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE)
         .cacheControl(CacheControl.noStore())
-        .body(new StatusResponse(report, jvmStartedAt)));
+        .body(new StatusResponse(report)));
   }
 
   public record StatusResponse(
       @NotNull Status status,
       boolean ready,
-      @NotNull String jvmStartedAt,
       @NotNull Map<@NotNull String, @NotNull CheckResponse> checks) {
 
-    StatusResponse(@NotNull HealthReport report, @NotNull Instant jvmStartedAt) {
-      this(report.status(), report.ready(), jvmStartedAt.toString(),
+    StatusResponse(@NotNull HealthReport report) {
+      this(report.status(), report.ready(),
           EntryStream.of(report.checks())
               .mapValues(CheckResponse::new)
               .toImmutableMap());
@@ -93,7 +97,7 @@ public class HealthController {
     return healthService.check(Scope.MONITORING).thenApply(report -> ResponseEntity.ok()
         .contentType(MediaType.parseMediaType(HealthMetrics.CONTENT_TYPE))
         .cacheControl(CacheControl.noStore())
-        .body(HealthMetrics.format(report, jvmStartedAt)));
+        .body(HealthMetrics.format(report, providers)));
   }
 
 }
